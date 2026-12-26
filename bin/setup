@@ -3,6 +3,8 @@ set -euo pipefail
 IFS=$'\n\t'
 set -vx
 
+ruby -e 'abort "sicrez requires Ruby >= 4.0 (running #{RUBY_VERSION})" if Gem::Version.new(RUBY_VERSION) < Gem::Version.new("4.0.0")'
+
 bundle install
 
 # Do any other automated setup that you need to do here

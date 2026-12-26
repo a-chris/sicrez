@@ -19,6 +19,30 @@ It's just a small wrapper class so that you can store app secrets and settings w
   Sicrez.setup_db
 ```
 
+Lookup order is ENV (exact name, then upcased), then Rails credentials, then Settings.
+A key that no source has raises `NoMethodError`; `Sicrez[:key]` returns `nil` and
+`Sicrez.fetch(:key, fallback)` returns the fallback. Errors from the sources (for
+example an undecryptable credentials file) propagate instead of being swallowed.
+
+Names that are real methods on the module (`name`, `freeze`, `dup`, `tap`, `then`,
+`configs`, `fetch`, `reset!`, `rails_credentials`, ...) stay Ruby methods; reach the
+configuration value with `Sicrez[:name]` or `Sicrez.fetch(:name)`.
+
+Rails credentials are decrypted once and frozen (every container), so mutating
+them raises `FrozenError`. `Sicrez.configs` returns a frozen snapshot: copies of ENV and Settings
+plus the frozen credentials cache. Direct ENV and Settings reads return live values, and leaf
+strings inside snapshots are shared with the source, not frozen.
+
+```ruby
+  Sicrez[:app_name]        # nil when no source has the key
+  Sicrez.fetch(:app_name, "default")
+  Sicrez.reset!            # forget cached credentials (re-read on next access)
+  Sicrez.configs           # { env: {...}, rails_credentials: ..., settings: {...} }
+```
+
+`Sicrez.configs` rebuilds a full copy of ENV and Settings on every call, so call it
+once and reuse the result instead of calling it in a loop.
+
 ## Just why?
 
 In my projects I have the habit to store the secrets/variables in different place:
@@ -32,6 +56,11 @@ But storing all this stuff in different places comes with its cons:
 you have to remember where they are stored and the code gets uglier because some places are calling `Rails.application.credentials.config` (a name so long should be illegal), some others `Settings` and `ENV`/
 
 Here it comes **Sicrez**.
+
+## Requirements
+
+Ruby >= 4.0. Development and CI run on Ruby 4.1.0 (see `.ruby-version`); 4.0.x is
+covered by the gemspec floor but not by the test matrix.
 
 ## Installation
 
@@ -55,7 +84,11 @@ I plan to had some neat feature in the future, like:
 
 ## Known issues
 
-Initialization is something I'm working on. It works without problems with `rails server` and `rails console` but it may not work while using Capistrano to deploy your project, for example if it has to access configurations through Sicrez. I'm still looking for the right place to require/load the gem in these cases.
+Rails credentials are only available once `Rails.application` is initialized. When Rails is not defined or `Rails.application` is still nil (for example during a Capistrano deploy task), Sicrez skips credentials and keeps resolving ENV and Settings. `Sicrez.fetch` does not hide failures: an undecryptable credentials file raises instead of returning the fallback, so make sure the master key is available wherever credentials are read.
+
+Nested collisions are inherited from Hashie::Mash: inside a returned credentials Mash, keys named `keys`, `name`, `freeze` and other Hash/Object methods stay Ruby methods (`Sicrez.redis.name` cannot read a `name` key under `redis`; use `Sicrez.rails_credentials["redis"]["name"]`).
+
+`Sicrez.respond_to?(:some_key)` performs a real lookup, so the first call decrypts credentials, and it returns false for keys that only exist in a credentials file that cannot be decrypted.
 
 ## Development
 
