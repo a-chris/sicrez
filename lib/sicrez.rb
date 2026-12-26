@@ -1,8 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "sicrez/version"
-
-require "hashie"
+require_relative "sicrez/node"
 
 # Single entry point for Rails credentials, Config settings and ENV variables.
 module Sicrez
@@ -51,7 +50,7 @@ module Sicrez
       private
 
       def build(app)
-        Immutable.deep_freeze(Hashie::Mash.new(Immutable.deep_dup(app.credentials.config)))
+        Node.new(app.credentials.config)
       end
     end
 

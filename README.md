@@ -10,7 +10,7 @@ It's just a small wrapper class so that you can store app secrets and settings w
   Sicrez.redis.password
 
   # Rails.application.credentials.config.redis[:UPCASE_URL] becomes
-  Sicrez.redis.upcase_url
+  Sicrez.redis.UPCASE_URL
 
   # Settings.app.name becomes
   Sicrez.app.name
@@ -24,14 +24,20 @@ A key that no source has raises `NoMethodError`; `Sicrez[:key]` returns `nil` an
 `Sicrez.fetch(:key, fallback)` returns the fallback. Errors from the sources (for
 example an undecryptable credentials file) propagate instead of being swallowed.
 
+Nested lookups are exact-case, like the top level: `Sicrez.redis.UPCASE_URL` and
+`Sicrez.redis["UPCASE_URL"]` read the `UPCASE_URL` credential, while
+`Sicrez.redis[:upcase_url]` returns `nil`. There is no nested case folding.
+
 Names that are real methods on the module (`name`, `freeze`, `dup`, `tap`, `then`,
 `configs`, `fetch`, `reset!`, `rails_credentials`, ...) stay Ruby methods; reach the
 configuration value with `Sicrez[:name]` or `Sicrez.fetch(:name)`.
 
-Rails credentials are decrypted once and frozen (every container), so mutating
-them raises `FrozenError`. `Sicrez.configs` returns a frozen snapshot: copies of ENV and Settings
-plus the frozen credentials cache. Direct ENV and Settings reads return live values, and leaf
-strings inside snapshots are shared with the source, not frozen.
+Rails credentials are decrypted once and returned as frozen, read-only `Sicrez::Node`
+values: every container is frozen and writes raise `NoMethodError` (`node.key =`,
+`node.key!`, `node[:k] =`), because `Sicrez::Node` defines no writers. `Sicrez.configs`
+returns a frozen snapshot: copies of ENV and Settings plus the frozen credentials cache.
+Direct ENV and Settings reads return live values, and leaf strings inside snapshots and
+Nodes are shared with the source, not frozen.
 
 ```ruby
   Sicrez[:app_name]        # nil when no source has the key
@@ -42,6 +48,47 @@ strings inside snapshots are shared with the source, not frozen.
 
 `Sicrez.configs` rebuilds a full copy of ENV and Settings on every call, so call it
 once and reuse the result instead of calling it in a loop.
+
+## Reading credentials: `Sicrez::Node`
+
+Credentials come back as `Sicrez::Node` values: frozen, read-only wrappers built once
+when the credentials are decrypted. Nested Hashes are wrapped as Nodes too, so dot
+access keeps working at any depth.
+
+```ruby
+  node = Sicrez.redis                   # => Sicrez::Node
+  node.password                         # dot access
+  node[:password]                       # Symbol or String key, same value
+  node["password"]
+  node.fetch(:password, "default")      # KeyError when absent and no fallback
+  node.key?(:password)                  # has_key? / include? / member?
+  node.dig(:nested, :very_nested, :secret_text)
+  node.each { |key, value| puts key }   # Enumerable: map / select / to_a
+  node.to_h                             # fresh recursive plain Hash/Array copy
+  node.to_hash                          # alias of to_h
+  node.as_json                          # same plain data, accepts an options argument
+```
+
+Only credentials are `Sicrez::Node` values. Settings reads still return the Config gem's
+`Config::Options` (so `Sicrez.settings.very_nested.secret_text` is `Config::Options`
+behavior, not Node behavior), and the `Sicrez.configs[:settings]` and
+`Sicrez.configs[:env]` snapshots remain plain frozen Hashes: writing into those still
+raises `FrozenError`.
+
+### Not a Hash
+
+`Sicrez::Node` is not a `Hash` (and no longer a `Hashie::Mash`):
+
+- `node.is_a?(Hash)` is `false`;
+- `merge`, `deep_merge`, `except`, `slice`, `stringify_keys` and `with_indifferent_access`
+  are not defined;
+- `node == {"a" => 1}` is always `false`. `==`/`eql?` compare `node.to_h` only against
+  another `Sicrez::Node` (so `{"a" => 1} == node` is `false` too); compare plain data
+  with `node.to_h == {"a" => 1}`;
+- `YAML.dump(node)` dumps the object instead of a Hash, so there is no YAML round-trip;
+- bare `JSON.generate(node)` outside Rails does not serialize the tree; use `node.as_json`
+  or `node.to_h`. Under Rails `node.to_json` works, because `Object#to_json` calls
+  `as_json(options)`, which `Sicrez::Node` defines.
 
 ## Just why?
 
@@ -86,7 +133,7 @@ I plan to had some neat feature in the future, like:
 
 Rails credentials are only available once `Rails.application` is initialized. When Rails is not defined or `Rails.application` is still nil (for example during a Capistrano deploy task), Sicrez skips credentials and keeps resolving ENV and Settings. `Sicrez.fetch` does not hide failures: an undecryptable credentials file raises instead of returning the fallback, so make sure the master key is available wherever credentials are read.
 
-Nested collisions are inherited from Hashie::Mash: inside a returned credentials Mash, keys named `keys`, `name`, `freeze` and other Hash/Object methods stay Ruby methods (`Sicrez.redis.name` cannot read a `name` key under `redis`; use `Sicrez.rails_credentials["redis"]["name"]`).
+Inside a credentials `Sicrez::Node`, keys that collide with real Ruby methods (`class`, `freeze`, `dup`, `tap`, `then`, `send`, `inspect`, `to_s`, `hash`, `each`, `fetch`, `dig`, `to_h`, `key?`, `[]`, ...) stay Ruby methods: read those values with `node[:freeze]` or `node.fetch("tap")`. `node.hash` returns an Integer and `node.to_s` returns the default object representation instead of the credential. Keys that are not real methods on `Sicrez::Node` (`name`, `keys`, `values`, `size`, `empty?`) read fine with dot access, so `Sicrez.redis.name` and `Sicrez.redis.keys` return the credential.
 
 `Sicrez.respond_to?(:some_key)` performs a real lookup, so the first call decrypts credentials, and it returns false for keys that only exist in a credentials file that cannot be decrypted.
 
